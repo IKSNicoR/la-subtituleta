@@ -300,11 +300,70 @@
     var softBoundaries = normalizeBoundaries(options.softBoundaries);
     var prepared = prepareWords(words, { language: options.language, cleanBackchannels: options.cleanBackchannels });
     var normalized = prepared.filter(function (word) { return !word.removedByCleanup; });
-    var capacity = perLine * lineCount;
+    // Conservative local entity evidence; never a list of particular people.
+    var commonTitleWords = /^(?:el|la|los|las|un|una|y|o|de|del|al|en|por|para|con|sin|que|como|cómo|cuando|yo|vos|él|ella|nosotros|ustedes|the|a|an|and|of|in|on|to|for|is|it|this|that|we|you|i|presidente|president|entonces|después|ahora|hoy|básicamente|generalmente)$/i;
+    function nameToken(word) {
+      var token = String(word.text).replace(/^[¿¡"“]+|[.,;:!?"”]+$/g, "");
+      return /^[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]+(?:[-’'][A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+)*$/.test(token) && !commonTitleWords.test(token);
+    }
+    function sameVoice(a, b) { return String(a.speaker || a.speakerLabel || "") === String(b.speaker || b.speakerLabel || ""); }
+    function lockedPair(a, b) { return a && b && a.captionEntityId && a.captionEntityId === b.captionEntityId; }
+    var entityCounter = 0;
+    for (var entityIndex = 0; entityIndex < normalized.length - 1; entityIndex++) {
+      var entityFirst = normalized[entityIndex];
+      var entityLast = normalized[entityIndex + 1];
+      if (nameToken(entityFirst) && nameToken(entityLast) && !/[.!?,;:]$/.test(entityFirst.text) &&
+        sameVoice(entityFirst, entityLast) && entityLast.start - entityFirst.end <= 0.25 &&
+        !isFinite(boundaryBetween(hardBoundaries, entityFirst.end, entityLast.start))) {
+        var entityId = entityFirst.captionEntityId || "local-name-" + (++entityCounter);
+        entityFirst.captionEntityId = entityLast.captionEntityId = entityId;
+        entityFirst.entitySource = entityLast.entitySource = "derived-capitalization";
+      }
+    }
+    // Compound surnames: María de la Cruz, Ludwig van Beethoven, etc.
+    for (var compoundIndex = 0; compoundIndex < normalized.length - 2; compoundIndex++) {
+      if (!nameToken(normalized[compoundIndex])) { continue; }
+      var compoundEnd = compoundIndex + 1;
+      while (compoundEnd < normalized.length && compoundEnd <= compoundIndex + 3 &&
+        /^(?:de|del|la|las|los|da|dos|van|von)$/i.test(normalized[compoundEnd].text)) { compoundEnd++; }
+      if (compoundEnd === compoundIndex + 1 || compoundEnd >= normalized.length || !nameToken(normalized[compoundEnd])) { continue; }
+      var compoundSafe = true;
+      for (var part = compoundIndex; part < compoundEnd; part++) {
+        if (!sameVoice(normalized[part], normalized[part + 1]) || /[.!?,;:]$/.test(normalized[part].text) ||
+          normalized[part + 1].start - normalized[part].end > 0.25 ||
+          isFinite(boundaryBetween(hardBoundaries, normalized[part].end, normalized[part + 1].start))) { compoundSafe = false; }
+      }
+      if (compoundSafe) {
+        var compoundId = "local-name-" + (++entityCounter);
+        for (var namePart = compoundIndex; namePart <= compoundEnd; namePart++) {
+          normalized[namePart].captionEntityId = compoundId;
+          normalized[namePart].entitySource = "derived-capitalization";
+        }
+      }
+    }
+    // "Palabras por línea" es un objetivo editorial, no un corte ciego.
+    // Permitimos unas pocas palabras extra para completar una idea, siempre
+    // dentro de la cantidad de líneas y del ancho visual disponibles.
+    var preferredCapacity = perLine * lineCount;
+    var wordTolerance = perLine <= 3 ? 1 : (perLine <= 6 ? 2 : 3);
+    // En dos o más líneas conservamos la capacidad total para evitar que un
+    // caption termine ocupando una línea visual extra. La tolerancia se usa
+    // en captions de una línea, donde completa una unidad breve de sentido.
+    var flexibleCapacity = preferredCapacity + (lineCount === 1 ? wordTolerance : 0);
+    var flexiblePerLine = perLine + (lineCount === 1 ? wordTolerance : 0);
+    var entitySizes = {};
+    normalized.forEach(function (word) {
+      if (word.captionEntityId) { entitySizes[word.captionEntityId] = (entitySizes[word.captionEntityId] || 0) + 1; }
+    });
+    Object.keys(entitySizes).forEach(function (id) { flexibleCapacity = Math.max(flexibleCapacity, entitySizes[id]); });
     var jumpCutBoundaries = clusteredBoundaries(hardBoundaries, JUMP_CUT_CLUSTER_GAP, 3);
     var pendingStartReasons = ["start"];
 
     function balancedWrap(items) {
+      // An entity wider than the target remains whole on its own line.
+      if (items.length > 1 && items[0].captionEntityId && items.every(function (item) {
+        return item.captionEntityId === items[0].captionEntityId;
+      })) { return [items]; }
       for (var requestedLines = 1; requestedLines <= lineCount; requestedLines++) {
         var memo = {};
         var targetWords = items.length / requestedLines;
@@ -317,10 +376,11 @@
             return position === items.length ? { cost: 0, lines: [] } : null;
           }
           var remaining = items.length - position;
-          if (remaining < linesLeft || remaining > linesLeft * perLine) { return null; }
+          if (remaining < linesLeft || remaining > linesLeft * flexiblePerLine) { return null; }
           var best = null;
-          var maximumEnd = Math.min(items.length - (linesLeft - 1), position + perLine);
+          var maximumEnd = Math.min(items.length - (linesLeft - 1), position + flexiblePerLine);
           for (var end = maximumEnd; end > position; end--) {
+            if (end < items.length && lockedPair(items[end - 1], items[end])) { continue; }
             var line = items.slice(position, end);
             var text = joinWords(line);
             // The visual line limit wins over the requested word count. A
@@ -356,12 +416,14 @@
       else if (gap >= 0.25) { reward -= 9; }
       var softBoundary = boundaryBetween(softBoundaries, wordMiddle(last), wordMiddle(nextWord));
       if (isFinite(softBoundary) && (TERMINAL.test(last.text) || gap >= 0.12)) { reward -= 18; }
-      return reward;
+      // Dentro de un bloque, estas señales deben orientar el corte, no ganar
+      // contra un reparto equilibrado y dejar un comienzo de una palabra.
+      return Math.max(-6, reward);
     }
 
     function segmentCost(items, nextWord) {
-      var unused = capacity - items.length;
-      var cost = unused * unused + 4;
+      var targetDifference = preferredCapacity - items.length;
+      var cost = targetDifference * targetDifference + 4;
       var duration = Math.max(0.04, items[items.length - 1].end - items[0].start);
       var visibleCharacters = joinWords(items).length;
       var cps = visibleCharacters / duration;
@@ -369,7 +431,8 @@
       else if (items.length === 2) { cost += 85; }
       if (duration < 0.8) { cost += (0.8 - duration) * 180; }
       if (cps > 20) { cost += (cps - 20) * (cps - 20) * 0.25; }
-      if (nextWord && CONNECTOR.test(cleanToken(items[items.length - 1].text))) { cost += 95; }
+      if (nextWord && CONNECTOR.test(cleanToken(items[items.length - 1].text))) { cost += 900; }
+      if (items.length > 1 && CONNECTOR.test(cleanToken(items[0].text))) { cost += 35; }
       return cost + boundaryReward(items, nextWord);
     }
 
@@ -381,7 +444,7 @@
       if (TERMINAL.test(last.text)) { reasons.push("punctuation"); }
       if (gap >= 0.12) { reasons.push("pause"); }
       if (isFinite(boundaryBetween(softBoundaries, wordMiddle(last), wordMiddle(nextWord)))) { reasons.push("video-edit"); }
-      if (items.length >= capacity) { reasons.push("format-limit"); }
+      if (items.length >= preferredCapacity) { reasons.push("format-target"); }
       if (maxChars && joinWords(items.concat(nextWord)).length > maxChars * lineCount) { reasons.push("vertical-width"); }
       if (!reasons.length) { reasons.push("balance"); }
       return uniqueStrings(reasons);
@@ -420,10 +483,11 @@
       best[count] = { cost: 0, next: count };
       for (var start = count - 1; start >= 0; start--) {
         var bestChoice = null;
-        var maximumEnd = Math.min(count, start + capacity);
+        var maximumEnd = Math.min(count, start + flexibleCapacity);
         for (var end = start + 1; end <= maximumEnd; end++) {
           var items = currentGroup.slice(start, end);
-          if (!balancedWrap(items)) { break; }
+          if (!balancedWrap(items)) { continue; }
+          if (end < count && lockedPair(currentGroup[end - 1], currentGroup[end])) { continue; }
           if (!best[end]) { continue; }
           var cost = segmentCost(items, end < count ? currentGroup[end] : null) + best[end].cost;
           if (!bestChoice || cost <= bestChoice.cost + 0.0001) {
@@ -446,46 +510,103 @@
       pendingStartReasons = finalReasons || ["end"];
     }
 
-    normalized.forEach(function (word) {
+    normalized.forEach(function (word, wordIndex) {
       var previous = currentGroup[currentGroup.length - 1];
       var previousSpeaker = previous && String(previous.speaker || previous.speakerLabel || "");
       var currentSpeaker = String(word.speaker || word.speakerLabel || "");
       var speakerChanged = previous && previousSpeaker && currentSpeaker &&
         !/^(UU|UNKNOWN)$/i.test(previousSpeaker) && !/^(UU|UNKNOWN)$/i.test(currentSpeaker) &&
         previousSpeaker !== currentSpeaker;
-      var providerBoundary = previous && (previous.boundaryAfter || previous.sentenceEnd || word.boundaryBefore ||
+      var rawProviderBoundary = previous && (previous.boundaryAfter || previous.sentenceEnd || word.boundaryBefore ||
         (previous.utteranceId && word.utteranceId && previous.utteranceId !== word.utteranceId));
       var hardBoundary = previous ? boundaryBetween(hardBoundaries, wordMiddle(previous), wordMiddle(word)) : NaN;
       var hardBoundaryInsideWord = isFinite(hardBoundary) &&
         ((hardBoundary > previous.start + 0.002 && hardBoundary < previous.end - 0.002) ||
         (hardBoundary > word.start + 0.002 && hardBoundary < word.end - 0.002));
       var softBoundary = previous ? boundaryBetween(softBoundaries, wordMiddle(previous), wordMiddle(word)) : NaN;
+      var softBoundaryInsideWord = isFinite(softBoundary) &&
+        ((softBoundary > previous.start + 0.002 && softBoundary < previous.end - 0.002) ||
+        (softBoundary > word.start + 0.002 && softBoundary < word.end - 0.002));
+      var gap = previous ? Math.max(0, word.start - previous.end) : 0;
+      var groupDuration = previous && currentGroup.length ? previous.end - currentGroup[0].start : 0;
+      // A veces el proveedor marca como oración un fragmento inicial de una
+      // o dos palabras. Sin cambio de voz, pausa ni corte real, lo unimos.
+      var softenedProviderBoundary = rawProviderBoundary && !speakerChanged && currentGroup.length <= 2 &&
+        groupDuration < 0.9 && gap <= 0.12 && (!isFinite(softBoundary) || softBoundaryInsideWord) &&
+        (!isFinite(hardBoundary) || hardBoundaryInsideWord);
+      // A short trailing discourse word belongs to the preceding phrase when
+      // the next real edit isolates it. Keep that edit, reconsider only the dot.
+      var followingWord = normalized[wordIndex + 1];
+      var trailingDiscourse = previous && followingWord && /^(?:entonces|pues|therefore|then)[,.]?$/i.test(word.text) &&
+        /\.$/.test(previous.text) && !speakerChanged && sameVoice(previous, word) && gap <= 0.2 &&
+        !isFinite(hardBoundary) && !isFinite(softBoundary) &&
+        isFinite(boundaryBetween(hardBoundaries, word.end, followingWord.start));
+      var providerBoundary = rawProviderBoundary && !softenedProviderBoundary && !trailingDiscourse;
+      if (trailingDiscourse) { word.rejoinedTrailingDiscourse = true; }
       var naturalBreak = previous && (TERMINAL.test(previous.text) || word.start - previous.end >= 0.12);
       var longPause = previous && word.start - previous.end >= LONG_PAUSE_SECONDS;
-      var crossesJumpCutCluster = previous && isFinite(hardBoundary) &&
+      var crossesJumpCutCluster = previous && isFinite(hardBoundary) && !hardBoundaryInsideWord &&
         canCrossJumpCut(previous, word, hardBoundary, jumpCutBoundaries, providerBoundary, speakerChanged);
+      var hardBoundaryForSplit = isFinite(hardBoundary) && !hardBoundaryInsideWord && !crossesJumpCutCluster;
+      var softBoundaryForSplit = isFinite(softBoundary) && !softBoundaryInsideWord && naturalBreak;
       var boundaryReasons = [];
       if (speakerChanged) { boundaryReasons.push("speaker"); }
       if (providerBoundary) { boundaryReasons.push("provider-boundary"); }
       if (previous && TERMINAL.test(previous.text)) { boundaryReasons.push("punctuation"); }
-      if (isFinite(hardBoundary) && !crossesJumpCutCluster) { boundaryReasons.push("audio-edit"); }
-      if (isFinite(softBoundary) && naturalBreak) { boundaryReasons.push("video-edit"); }
+      if (hardBoundaryForSplit) { boundaryReasons.push("audio-edit"); }
+      if (softBoundaryForSplit) { boundaryReasons.push("video-edit"); }
       if (longPause) { boundaryReasons.push("pause"); }
+      if (softenedProviderBoundary) {
+        previous.softenedProviderBoundaryAfter = true;
+        word.softenedProviderBoundaryBefore = true;
+      }
+      if (hardBoundaryInsideWord) {
+        var crossedWord = hardBoundary > previous.start && hardBoundary < previous.end ? previous : word;
+        crossedWord.crossesTimelineBoundary = true;
+        crossedWord.timelineBoundariesInsideWord = (crossedWord.timelineBoundariesInsideWord || []).concat(hardBoundary);
+      }
+      if (softBoundaryInsideWord && softBoundary !== hardBoundary) {
+        var softCrossedWord = softBoundary > previous.start && softBoundary < previous.end ? previous : word;
+        softCrossedWord.crossesTimelineBoundary = true;
+        softCrossedWord.timelineBoundariesInsideWord = (softCrossedWord.timelineBoundariesInsideWord || []).concat(softBoundary);
+      }
       if (crossesJumpCutCluster) {
         previous.jumpCutBoundariesAfter = (previous.jumpCutBoundariesAfter || []).concat(hardBoundary);
         word.jumpCutBoundariesBefore = (word.jumpCutBoundariesBefore || []).concat(hardBoundary);
       }
-      if (previous && (speakerChanged || providerBoundary || (isFinite(hardBoundary) && !crossesJumpCutCluster) ||
-        (isFinite(softBoundary) && naturalBreak) || longPause)) {
-        if (isFinite(hardBoundary) && !crossesJumpCutCluster && !hardBoundaryInsideWord) {
+      if (previous && (speakerChanged || providerBoundary || hardBoundaryForSplit ||
+        softBoundaryForSplit || longPause)) {
+        if (hardBoundaryForSplit) {
           previous.end = Math.min(previous.end, hardBoundary);
           word.start = Math.max(word.start, hardBoundary);
         }
-        flushGroup(isFinite(hardBoundary) && !crossesJumpCutCluster && !hardBoundaryInsideWord ? hardBoundary : NaN, uniqueStrings(boundaryReasons));
+        flushGroup(hardBoundaryForSplit ? hardBoundary : NaN, uniqueStrings(boundaryReasons));
       }
       currentGroup.push(word);
     });
     flushGroup(NaN, ["end"]);
+    var fps = Number(options.frameRate);
+    if (isFinite(fps) && fps > 0) {
+      captions.forEach(function (caption, captionIndex) {
+        var nextCaption = captions[captionIndex + 1];
+        var limit = nextCaption ? nextCaption.start : Number(options.sequenceEnd);
+        hardBoundaries.concat(softBoundaries).forEach(function (boundary) {
+          if (boundary >= caption.end - 0.000001 && (!isFinite(limit) || boundary < limit)) { limit = boundary; }
+        });
+        if (!isFinite(limit)) { return; }
+        // Only add reading air before a real silence, never over continuous speech.
+        if (limit - caption.end < 5 / fps) { return; }
+        var originalEnd = caption.end;
+        var paddedEnd = Math.min(originalEnd + 8 / fps, limit - 1 / fps);
+        paddedEnd = Math.floor((paddedEnd + 0.000001) * fps) / fps;
+        if (paddedEnd > originalEnd) {
+          caption.end = paddedEnd;
+          caption.segmentation.originalEnd = originalEnd;
+          caption.segmentation.outExtensionSeconds = paddedEnd - originalEnd;
+          caption.segmentation.outExtensionSource = "reading-air-before-silence";
+        }
+      });
+    }
     return captions;
   }
 
@@ -1004,7 +1125,18 @@
   function visibleCaptionText(text, removePunctuation) {
     if (!removePunctuation) { return String(text || ""); }
     return String(text || "").split("\n").map(function (line) {
-      return line.replace(/[.,;:!?¿¡…"“”'’()\[\]{}—–_-]/g, "").replace(/\s+/g, " ").trim();
+      // Apostrophes belong to contractions/possessives, not sentence punctuation.
+      var letters = /[A-Za-zÀ-ÖØ-öø-ÿ0-9]/;
+      return line.replace(/[.,;:!?¿¡…"“”'’()\[\]{}—–_-]/g, function (mark, index) {
+        if (mark === "'" || mark === "’") {
+          var before = line.charAt(index - 1);
+          var after = line.charAt(index + 1);
+          if (letters.test(before) && letters.test(after)) { return mark; }
+          if (/[sS]/.test(before) && (!after || /\s/.test(after))) { return mark; }
+          if ((!before || /\s/.test(before)) && /^(?:cause|em|tis|twas)\b/i.test(line.slice(index + 1))) { return mark; }
+        }
+        return "";
+      }).replace(/\s+/g, " ").trim();
     }).filter(Boolean).join("\n");
   }
 

@@ -9,8 +9,14 @@ Extensión gratuita para Adobe Premiere Pro que transcribe la secuencia activa c
 
 Premiere Pro 2024 o posterior. La versión para macOS continúa validándose en Macs reales, tanto Intel como Apple Silicon.
 
-## Novedades de la versión 0.6.5
+## Novedades de la versión 0.6.8
 
+- Protección local conservadora de nombres propios entre líneas y captions; no requiere una lista particular de personas.
+- Tiempo adicional de lectura antes de silencios, limitado por cortes, próxima voz y FPS de la secuencia.
+- Reconsideración de puntos que dejan conectores finales aislados antes de un corte, sin atravesarlo.
+
+- Evita captions mínimos cuando un corte del timeline cae dentro de una palabra o el proveedor marca un falso final breve.
+- Los captions de una línea pueden usar hasta dos o tres palabras extra para completar una idea sin cortar artículos o preposiciones.
 - La pantalla de Configuración suma un acceso opcional a Cafecito para apoyar el desarrollo de LS.
 - Los speakers ya no quedan arrastrados entre transcripciones: se pueden quitar y el formulario vuelve a una fila vacía después de cada trabajo.
 - AssemblyAI decide la cantidad real de voces y conserva su nivel de confianza en el JSON.

@@ -45,6 +45,27 @@ test("trece palabras en 6x2 se redistribuyen 7 y 6, nunca 12 y 1", () => {
   assert.doesNotMatch(captions[0].text, /\b(?:y|o|de|que)$/i);
 });
 
+test("una línea admite dos palabras extra para no cortar una idea", () => {
+  const words = "La gente compra la camiseta de Boca.".split(" ").map((text, index) => ({
+    text, start: index * 0.3, end: index * 0.3 + 0.25
+  }));
+  const captions = transcript.captionize(words, { wordsPerLine: 6, lines: 1 });
+  assert.equal(captions.length, 1);
+  assert.equal(captions[0].text, "La gente compra la camiseta de Boca.");
+});
+
+test("un corte real prevalece aunque deje una preposición al final", () => {
+  const words = "La gente compra la camiseta de Boca.".split(" ").map((text, index) => ({
+    text, start: index * 0.3, end: index * 0.3 + 0.25
+  }));
+  const captions = transcript.captionize(words, {
+    wordsPerLine: 6, lines: 1, hardBoundaries: [1.78]
+  });
+  assert.equal(captions.length, 2);
+  assert.match(captions[0].text, /\bde$/i);
+  assert.equal(captions[1].text, "Boca.");
+});
+
 test("penaliza captions huérfanos y velocidades de lectura extremas", () => {
   const words = Array.from({ length: 13 }, (_, index) => ({
     text: "palabra" + index, start: index * 0.24, end: index * 0.24 + 0.2
@@ -126,6 +147,21 @@ test("Speechmatics conserva la marca de final de oración al adjuntar puntuació
   assert.equal(words[0].sentenceEnd, true);
 });
 
+test("un final corto del proveedor no deja dos palabras solas al inicio", () => {
+  const captions = transcript.captionize([
+    { text: "El", start: 0.06, end: 0.26, speaker: "S1" },
+    { text: "fútbol.", start: 0.26, end: 0.54, speaker: "S1", boundaryAfter: true, sentenceEnd: true },
+    { text: "Básicamente", start: 0.58, end: 1.14, speaker: "S1" },
+    { text: "ha", start: 1.14, end: 1.3, speaker: "S1" },
+    { text: "cambiado", start: 1.3, end: 2.1, speaker: "S1" },
+    { text: "la", start: 2.1, end: 2.34, speaker: "S1" },
+    { text: "imagen", start: 2.34, end: 2.74, speaker: "S1" }
+  ], { wordsPerLine: 6, lines: 2 });
+  assert.equal(captions.length, 1);
+  assert.notEqual(captions[0].text, "El fútbol.");
+  assert.equal(captions[0].words[1].softenedProviderBoundaryAfter, true);
+});
+
 test("los límites de la API y el speaker separan captions aunque no haya pausa", () => {
   const captions = transcript.captionize([
     { text: "Primera", start: 0, end: 0.25, speaker: "A", utteranceId: "u1" },
@@ -198,7 +234,7 @@ test("los cortes de audio son obligatorios y los de video requieren una pausa na
   const hard = transcript.captionize([
     { text: "antes", start: 3.5, end: 4.2 },
     { text: "después", start: 4.3, end: 4.7 }
-  ], { wordsPerLine: 8, lines: 2, hardBoundaries: [4] });
+  ], { wordsPerLine: 8, lines: 2, hardBoundaries: [4.25] });
   assert.equal(hard.length, 2);
   assert.equal(hard[0].end, 4.2);
 
@@ -256,13 +292,78 @@ test("un corte técnico continuo no deja una palabra huérfana", () => {
   assert.equal(captions[0].text, "En este video en mi canal\nde YouTube me ven hacerlo.");
 });
 
-test("un límite real nunca recorta el tiempo dentro de una palabra", () => {
+test("un límite dentro de una palabra no recorta ni separa el caption", () => {
   const captions = transcript.captionize([
     { text: "antes", start: 0, end: 1.2 },
     { text: "después", start: 1.3, end: 1.8 }
   ], { wordsPerLine: 6, lines: 1, hardBoundaries: [1] });
-  assert.equal(captions[0].end, 1.2);
+  assert.equal(captions.length, 1);
+  assert.equal(captions[0].end, 1.8);
   assert.equal(captions[0].words[0].end, 1.2);
+  assert.equal(captions[0].words[0].crossesTimelineBoundary, true);
+});
+
+test("los cortes dentro de El, Por e infantiles no crean palabras huérfanas", () => {
+  const cases = [
+    {
+      boundary: 4.75475,
+      words: [
+        { text: "El", start: 4.66, end: 4.82, speaker: "S1" },
+        { text: "caso", start: 4.82, end: 5.06, speaker: "S1" },
+        { text: "de", start: 5.06, end: 5.18, speaker: "S1" },
+        { text: "Salah", start: 5.18, end: 5.38, speaker: "S1" }
+      ]
+    },
+    {
+      boundary: 39.6229167,
+      words: [
+        { text: "Por", start: 39.54, end: 39.66, speaker: "S1" },
+        { text: "ejemplo,", start: 39.66, end: 40.06, speaker: "S1" },
+        { text: "Azerbaiyán", start: 40.06, end: 40.66, speaker: "S1" }
+      ]
+    },
+    {
+      boundary: 50.4670833,
+      words: [
+        { text: "las", start: 49.3, end: 49.46, speaker: "S1" },
+        { text: "copas", start: 49.46, end: 49.66, speaker: "S1" },
+        { text: "regionales", start: 49.66, end: 50.34, speaker: "S1" },
+        { text: "infantiles.", start: 50.46, end: 50.94, speaker: "S1" }
+      ]
+    }
+  ];
+  cases.forEach(({ words, boundary }) => {
+    const captions = transcript.captionize(words, { wordsPerLine: 6, lines: 2, hardBoundaries: [boundary] });
+    assert.equal(captions.length, 1);
+    assert.equal(captions.some((caption) => caption.words.length === 1), false);
+    assert.equal(captions[0].words.some((word) => word.crossesTimelineBoundary), true);
+  });
+});
+
+test("un corte de video dentro de hoy no separa A partir de", () => {
+  const boundary = 13.3466667;
+  const captions = transcript.captionize([
+    { text: "A", start: 12.62, end: 12.74, speaker: "S1" },
+    { text: "partir", start: 12.74, end: 12.94, speaker: "S1" },
+    { text: "de", start: 12.94, end: 13.06, speaker: "S1" },
+    { text: "hoy", start: 13.3, end: 13.54, speaker: "S1" },
+    { text: "ya", start: 13.54, end: 13.7, speaker: "S1" },
+    { text: "está", start: 13.7, end: 13.94, speaker: "S1" },
+    { text: "normalizado.", start: 13.94, end: 14.7, speaker: "S1" }
+  ], { wordsPerLine: 6, lines: 2, hardBoundaries: [boundary], softBoundaries: [boundary] });
+  assert.equal(captions.length, 1);
+  assert.match(captions[0].text.replace(/\n/g, " "), /^A partir de hoy/);
+});
+
+test("una pausa media orienta pero no desequilibra un bloque continuo", () => {
+  const words = Array.from({ length: 12 }, (_, index) => ({
+    text: "p" + (index + 1),
+    start: index < 4 ? index * 0.2 : index * 0.2 + 0.25,
+    end: index < 4 ? index * 0.2 + 0.18 : index * 0.2 + 0.43,
+    speaker: "S1"
+  }));
+  const captions = transcript.captionize(words, { wordsPerLine: 6, lines: 1 });
+  assert.deepEqual(captions.map((caption) => caption.words.length), [6, 6]);
 });
 
 test("doce más una palabras se redistribuyen y una respuesta intencional queda sola", () => {
@@ -364,7 +465,7 @@ test("reflow desde SRT conserva el rango del corte y respeta una sola línea", (
   assert.match(captions[0].text, /^tengan siempre/);
   captions.forEach((caption) => {
     assert.doesNotMatch(caption.text, /\n/);
-    assert.ok(transcript.tokenize(caption.text).length <= 5);
+    assert.ok(transcript.tokenize(caption.text).length <= 7);
   });
 });
 
@@ -600,6 +701,50 @@ test("protege respuestas cortas, corrige signos españoles y normaliza millones"
   assert.equal(question[0].text, "¿Como");
   const amount = transcript.normalizeSpanishNumbers([{ text: "15000000", start: 0, end: 0.5 }], "es");
   assert.equal(amount[0].text, "15 millones");
+});
+
+test("quitar puntuación conserva contracciones y posesivos ingleses", () => {
+  assert.equal(transcript.visibleCaptionText("I'm here, don't worry. John’s ready!", true), "I'm here don't worry John’s ready");
+  assert.equal(transcript.visibleCaptionText("The students’ work, ’cause it matters.", true), "The students’ work ’cause it matters");
+  assert.equal(transcript.visibleCaptionText('“Hello,” she said.', true), "Hello she said");
+});
+
+test("protege nombres generales entre captions y líneas sin perder palabras", () => {
+  ["Gianni Infantino", "María González", "John Smith", "María de la Cruz", "Ludwig van Beethoven"].forEach((name) => {
+    const words = ("hablamos sobre " + name + " durante esta entrevista extensa").split(" ").map((text, i) => ({ text, start: i * 0.2, end: i * 0.2 + 0.18 }));
+    const captions = transcript.captionize(words, { wordsPerLine: 3, lines: 2, maxCharsPerLine: 22 });
+    assert.ok(captions.some((c) => c.text.includes(name)));
+    assert.equal(captions.flatMap((c) => c.words).length, words.length);
+  });
+  const tiny = transcript.captionize([{text: "María", start: 0, end: 0.2}, {text: "González", start: 0.2, end: 0.4}], {wordsPerLine: 1, lines: 1, maxCharsPerLine: 12});
+  assert.equal(tiny[0].text, "María González");
+});
+
+test("no protege como nombre una mayúscula inicial ni cruza voces", () => {
+  const words = [{text: "Entonces", start: 0, end: 0.2}, {text: "María", start: 0.2, end: 0.4, speaker: "A"}, {text: "González", start: 0.4, end: 0.6, speaker: "B"}];
+  const captions = transcript.captionize(words, {wordsPerLine: 6, lines: 2});
+  assert.equal(captions.flatMap((c) => c.words).some((w) => w.captionEntityId), false);
+});
+
+test("reconsidera el punto antes de un entonces aislado sin cruzar el corte siguiente", () => {
+  const words = "van a saber bien cómo se hace un trabajo. Entonces esa ejecución".split(" ").map((text, i) => ({text, start: i * 0.2, end: i * 0.2 + 0.15}));
+  const captions = transcript.captionize(words, {wordsPerLine: 6, lines: 2, hardBoundaries: [1.98]});
+  assert.ok(captions.some((c) => /trabajo\. Entonces/.test(c.text.replace(/\n/g, " "))));
+  assert.ok(captions.every((c) => !(c.start < 1.98 && c.end > 1.98)));
+});
+
+test("OUT gana aire sólo en silencio libre al FPS real", () => {
+  [24, 25, 30, 29.97].forEach((fps) => {
+    const words = [{text: "Terminó.", start: 0, end: 1}, {text: "Seguimos.", start: 1.8, end: 2.5}];
+    const captions = transcript.captionize(words, {wordsPerLine: 6, lines: 2, frameRate: fps, sequenceEnd: 3});
+    assert.ok(captions[0].end > 1);
+    assert.ok(captions[0].end <= 1 + 8 / fps);
+    assert.equal(captions[0].words[0].end, 1);
+    const cut = transcript.captionize(words, {wordsPerLine: 6, lines: 2, frameRate: fps, hardBoundaries: [1.1], sequenceEnd: 3});
+    assert.equal(cut[0].end, 1);
+    const continuous = transcript.captionize([{text: "Primero.",start:0,end:1},{text:"Después.",start:1,end:2}], {wordsPerLine:6,lines:2,frameRate:fps,sequenceEnd:2});
+    assert.equal(continuous[0].end, 1);
+  });
 });
 
 test("un grupo de jump cuts no fragmenta una misma frase del mismo archivo", () => {

@@ -44,6 +44,8 @@ function reprocess(inputPath, overrides) {
   const boundaries = data.sourceBoundaries || {};
   const options = {
     wordsPerLine: numeric(overrides.words, numeric(run.wordsPerLine, 6)),
+    frameRate: snapshot.frameRate || data.sourceSequenceFps || (run.sequence && run.sequence.frameRate),
+    sequenceEnd: data.transcriptionRange ? data.transcriptionRange.end : snapshot.duration,
     lines: numeric(overrides.lines, numeric(run.lines, 2)),
     cleanBackchannels: overrides.clean == null ? run.cleanBackchannels !== false : overrides.clean,
     removePunctuation: overrides.removePunctuation == null ? Boolean(run.removePunctuation) : overrides.removePunctuation,
@@ -61,7 +63,7 @@ function reprocess(inputPath, overrides) {
   const auditPath = outputPath.replace(/\.srt$/i, "-auditoria.json");
   const audit = {
     generatedAt: new Date().toISOString(),
-    engineVersion: "0.6.5",
+    engineVersion: "0.6.8",
     sourceJson: inputPath,
     sourceRun: run,
     options,

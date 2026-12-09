@@ -11,7 +11,7 @@
   var transcriptLibrary = window.LaSubtituletaLibrary;
   var lastTranscript = null;
   var busy = false;
-  var EXTENSION_VERSION = "0.6.5";
+  var EXTENSION_VERSION = "0.6.8";
   var PROVIDER_LABELS = {
     assemblyai: "AssemblyAI",
     speechmatics: "Speechmatics",
@@ -302,6 +302,8 @@
         lines: options.lines,
         maxCharsPerLine: transcriptTools.suggestedMaxCharsPerLine(targetSequence.frameWidth, targetSequence.frameHeight),
         hardBoundaries: targetBoundaries.hard,
+        frameRate: targetSequence.frameRate,
+        sequenceEnd: targetSequence.duration,
         softBoundaries: targetBoundaries.soft,
         cleanBackchannels: options.cleanBackchannels,
         language: lastTranscript.outputLanguage !== "same" ? lastTranscript.outputLanguage : lastTranscript.inputLanguage,
@@ -337,6 +339,8 @@
       lines: options.lines,
       maxCharsPerLine: options.maxCharsPerLine,
       hardBoundaries: options.hardBoundaries,
+      frameRate: data.sourceSequenceFps,
+      sequenceEnd: data.transcriptionRange ? data.transcriptionRange.end : data.sourceSequenceDuration,
       softBoundaries: options.softBoundaries,
       cleanBackchannels: options.cleanBackchannels,
       language: data.outputLanguage !== "same" ? data.outputLanguage : data.inputLanguage,
@@ -723,6 +727,7 @@
         text: String(caption.text || ""),
         speaker: String(caption.speakerLabel || caption.speaker || ""),
         speakerId: String(caption.speaker || ""),
+        segmentation: caption.segmentation || {},
         confidence: isFinite(Number(caption.confidence)) ? Number(caption.confidence) : null,
         words: (caption.words || []).map(function (word, wordIndex) {
           return {
@@ -738,6 +743,9 @@
             speaker: String(word.speakerLabel || word.speaker || ""),
             speakerId: String(word.speaker || ""),
             sourceKey: String(word.sourceKey || ""),
+            captionEntityId: word.captionEntityId || null,
+            entitySource: word.entitySource || null,
+            rejoinedTrailingDiscourse: Boolean(word.rejoinedTrailingDiscourse),
             sourceStart: word.sourceStart == null ? null : Number(word.sourceStart),
             sourceEnd: word.sourceEnd == null ? null : Number(word.sourceEnd)
           };
